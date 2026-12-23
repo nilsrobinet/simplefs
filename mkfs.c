@@ -260,9 +260,108 @@ static int write_data_blocks(int fd, struct superblock *sb)
         free(buffer);
         return -1;
     }
-
     free(buffer);
     return 0;
+}
+
+static int write_hello_file(int fd, struct superblock *sb)
+{
+    enum {
+        file_index_offset = SIMPLEFS_MAX_BLOCKS_PER_EXTENT + 1,
+        file_data_offset = file_index_offset + 1,
+        nr_data_blocks = file_data_offset + 1,
+    };
+    static const char hello_contents[] = "Hello world!\n";
+    uint32_t first_data_block =
+        1 + le32toh(sb->info.nr_bfree_blocks) +
+        le32toh(sb->info.nr_ifree_blocks) +
+        le32toh(sb->info.nr_istore_blocks);
+    uint32_t file_index_block = first_data_block + file_index_offset;
+    uint32_t file_data_block = first_data_block + file_data_offset;
+    char *data = calloc(nr_data_blocks, SIMPLEFS_BLOCK_SIZE);
+    if (!data) {
+        perror("Failed to allocate memory");
+        return -1;
+    }
+
+    struct simplefs_file_ei_block *root_index = (void *) data;
+    root_index->nr_files = 1;
+    root_index->extents[0] = (struct simplefs_extent) {
+        .ee_len = SIMPLEFS_MAX_BLOCKS_PER_EXTENT,
+        .ee_start = first_data_block + 1,
+        .nr_files = 1,
+    };
+    struct simplefs_dir_block *dir =
+        (void *) (data + SIMPLEFS_BLOCK_SIZE);
+    dir->nr_files = 1;
+    dir->files[0].inode = 2;
+    dir->files[0].nr_blk = SIMPLEFS_FILES_PER_BLOCK;
+    strcpy(dir->files[0].filename, "hello.txt");
+
+    struct simplefs_file_ei_block *file_index =
+        (void *) (data + file_index_offset * SIMPLEFS_BLOCK_SIZE);
+    file_index->extents[0] = (struct simplefs_extent) {
+        .ee_len = 1,
+        .ee_start = file_data_block,
+    };
+    memcpy(data + file_data_offset * SIMPLEFS_BLOCK_SIZE, hello_contents,
+           sizeof(hello_contents) - 1);
+    if (pwrite(fd, data, nr_data_blocks * SIMPLEFS_BLOCK_SIZE,
+               (off_t) first_data_block * SIMPLEFS_BLOCK_SIZE) !=
+        nr_data_blocks * SIMPLEFS_BLOCK_SIZE)
+        goto failed;
+
+    struct simplefs_inode file_inode = {
+        .i_mode = htole32(S_IFREG | 0666),
+        .i_size = htole32(sizeof(hello_contents) - 1),
+        .i_blocks = htole32(2),
+        .i_nlink = htole32(1),
+        .ei_block = htole32(file_index_block),
+    };
+    off_t inode_offset = SIMPLEFS_BLOCK_SIZE +
+                         2 * sizeof(struct simplefs_inode);
+    if (pwrite(fd, &file_inode, sizeof(file_inode), inode_offset) !=
+        sizeof(file_inode))
+        goto failed;
+
+    uint32_t bitmap_start = 1 + le32toh(sb->info.nr_istore_blocks);
+    uint64_t ifree;
+    off_t ifree_offset = (off_t) bitmap_start * SIMPLEFS_BLOCK_SIZE;
+    if (pread(fd, &ifree, sizeof(ifree), ifree_offset) != sizeof(ifree))
+        goto failed;
+    ifree = htole64(le64toh(ifree) & ~UINT64_C(4));
+    if (pwrite(fd, &ifree, sizeof(ifree), ifree_offset) != sizeof(ifree))
+        goto failed;
+
+    uint32_t bfree_start = bitmap_start + le32toh(sb->info.nr_ifree_blocks);
+    for (uint32_t block_no = first_data_block + 1;
+         block_no < first_data_block + nr_data_blocks; block_no++) {
+        off_t bitmap_offset = (off_t) (bfree_start +
+            block_no / (SIMPLEFS_BLOCK_SIZE * 8)) * SIMPLEFS_BLOCK_SIZE +
+            (off_t) ((block_no % (SIMPLEFS_BLOCK_SIZE * 8)) / 64) *
+                sizeof(uint64_t);
+        uint64_t bits;
+        if (pread(fd, &bits, sizeof(bits), bitmap_offset) != sizeof(bits))
+            goto failed;
+        bits = htole64(le64toh(bits) & ~(UINT64_C(1) << (block_no % 64)));
+        if (pwrite(fd, &bits, sizeof(bits), bitmap_offset) != sizeof(bits))
+            goto failed;
+    }
+
+    sb->info.nr_free_inodes =
+        htole32(le32toh(sb->info.nr_free_inodes) - 1);
+    sb->info.nr_free_blocks = htole32(
+        le32toh(sb->info.nr_free_blocks) - (nr_data_blocks - 1));
+    if (pwrite(fd, sb, sizeof(*sb), 0) != sizeof(*sb))
+        goto failed;
+
+    free(data);
+    return 0;
+
+failed:
+    perror("Failed to write hello.txt");
+    free(data);
+    return -1;
 }
 
 int main(int argc, char **argv)
@@ -367,6 +466,8 @@ int main(int argc, char **argv)
         ret = EXIT_FAILURE;
         goto free_sb;
     }
+
+    ret = write_hello_file(fd, sb);
 
 free_sb:
     free(sb);

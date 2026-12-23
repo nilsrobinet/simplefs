@@ -60,6 +60,29 @@ struct simplefs_inode {
 #define SIMPLEFS_INODES_PER_BLOCK \
     (SIMPLEFS_BLOCK_SIZE / sizeof(struct simplefs_inode))
 
+struct simplefs_extent {
+    uint32_t ee_block; /* first logical block extent covers */
+    uint32_t ee_len;   /* number of blocks covered by extent */
+    uint32_t ee_start; /* first physical block extent covers */
+    uint32_t nr_files; /* Number of files in this extent */
+};
+
+struct simplefs_file_ei_block {
+    uint32_t nr_files;
+    struct simplefs_extent extents[SIMPLEFS_MAX_EXTENTS];
+};
+
+struct simplefs_file {
+    uint32_t inode;
+    uint32_t nr_blk;
+    char filename[SIMPLEFS_FILENAME_LEN];
+};
+
+struct simplefs_dir_block {
+    uint32_t nr_files;
+    struct simplefs_file files[SIMPLEFS_FILES_PER_BLOCK];
+};
+
 #ifdef __KERNEL__
 #include <linux/version.h>
 /* compatibility macros */
@@ -76,28 +99,6 @@ struct simplefs_inode_info {
     struct inode vfs_inode;
 };
 
-struct simplefs_extent {
-    uint32_t ee_block; /* first logical block extent covers */
-    uint32_t ee_len;   /* number of blocks covered by extent */
-    uint32_t ee_start; /* first physical block extent covers */
-    uint32_t nr_files; /* Number of files in this extent */
-};
-
-struct simplefs_file_ei_block {
-    uint32_t nr_files; /* Number of files in directory */
-    struct simplefs_extent extents[SIMPLEFS_MAX_EXTENTS];
-};
-
-struct simplefs_file {
-    uint32_t inode;
-    uint32_t nr_blk;
-    char filename[SIMPLEFS_FILENAME_LEN];
-};
-
-struct simplefs_dir_block {
-    uint32_t nr_files;
-    struct simplefs_file files[SIMPLEFS_FILES_PER_BLOCK];
-};
 #if SIMPLEFS_AT_LEAST(6, 18, 0)
 struct simplefs_fs_context {
     u32 journal_dev;
